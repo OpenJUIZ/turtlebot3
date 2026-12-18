@@ -1,6 +1,6 @@
 # TurtleBot3 Burger for OpenJUIZ
 
-TurtleBot3 Burger の速度指令、停止、車輪エンコーダーの読み取りを行う OpenJUIZ の Python コンポーネントです。OpenCR との通信には [TurtleBot3-NoROS-Library][noros] を使います。ROS 2 は不要です。
+TurtleBot3 Burger の速度指令、停止、車輪エンコーダー、LDS-01 LiDAR、OpenCR の IMU を扱う OpenJUIZ の Python コンポーネントです。実機との通信には [TurtleBot3-NoROS-Library][noros] を使います。ROS 2 は不要です。
 
 ## 実機での準備と起動
 
@@ -60,6 +60,8 @@ sudo journalctl -u "$service" -b
 base=http://127.0.0.1:18000/container_process
 
 juiz container-process call "$base/read_encoders::read_encoders:burger" '{}' -p
+juiz container-process call "$base/read_imu::read_imu:burger" '{}' -p
+juiz container-process call "$base/read_lidar::read_lidar:burger" '{}' -p
 juiz container-process call "$base/set_velocity::set_velocity:burger" '{"linear_x": 0.05, "angular_z": 0.0}' -p
 juiz container-process call "$base/stop::stop:burger" '{}' -p
 ```
@@ -69,6 +71,12 @@ juiz container-process call "$base/stop::stop:burger" '{}' -p
 | `set_velocity(linear_x, angular_z)` | `linear_x` は前進が正の m/s、`angular_z` は左旋回が正の rad/s。省略値はそれぞれ `0.0`。書き込みが完了すると `true` を返します。 |
 | `stop()` | 左右の車輪にゼロ速度を送ります。書き込みが完了すると `true` を返します。 |
 | `read_encoders()` | 起動時からの各車輪の回転角をラジアンで返します。例 `{"left_rad": 1.25, "right_rad": -2.5}`。応答の読み取りに失敗した場合は、起動し直して基準位置を設定します。 |
+| `read_imu()` | `acceleration_raw` は加速度センサーの生カウント（X、Y、Z）、`angular_velocity_rad_s` は角速度（X、Y、Z、rad/s）、`rpy_rad` は姿勢（ロール、ピッチ、ヨー、rad）です。 |
+| `read_lidar()` | `angle_min_deg`（0°）と `angle_increment_deg`（1°）とともに、`ranges_m` に 1 回転分の距離 360 点をメートルで返します。0° から反時計回りの順です。 |
+
+LDS-01 は USB2LDS アダプターで接続します。最初の `read_lidar()` で `/dev/ttyUSB0`（230400 baud）を開いて計測を開始するので、このポートへの読み書き権限が必要です。1 回転分のデータがまだ揃っていない場合や、最後のスキャンから 1 秒以上経過した場合は `ranges_m` 全体が `null` になります。取得できるまで間隔を空けて呼び直してください。スキャン内の有効範囲（0.12〜3.50 m）外の点も `null` です。角度の並びと距離範囲は [ROBOTIS の LDS-01 ドライバー][lds-driver] に合わせています。
+
+IMU と車輪エンコーダーは同じ OpenCR ポートを共有します。どちらかの読み取りに失敗すると、以後のセンサー読取を止めます。両方の読み取りを再開するにはサーバーを再起動してください。
 
 `turtlebot3.conf` の `burger` コンテナで `max_linear_x`（初期値 0.10 m/s、設定上限 0.22 m/s）、`max_angular_z`（初期値 1.0 rad/s、設定上限 2.84 rad/s）、`command_timeout`（初期値 0.5 秒）を設定できます。並進・旋回指令をそれぞれ上限内に収めた後、車輪速度が ±6.67 rad/s に収まるよう、必要に応じて左右を同じ比率で縮小します。
 
@@ -83,7 +91,8 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-テストは NoROS ライブラリのデバイス API を模擬します。速度変換・制限、異常値の拒否、エンコーダーの応答とエラー、明示停止、指令タイムアウト、書き込み失敗時の停止、終了処理を検証します。OpenCR や NoROS ライブラリのチェックアウトは不要です。
+テストは NoROS ライブラリのデバイス API と LDS-01 のシリアルデータを模擬します。速度変換・制限、停止と指令タイムアウト、エンコーダーと IMU の読み取り、LDS-01 のスキャン組み立て、終了処理を検証します。OpenCR や NoROS ライブラリのチェックアウトは不要です。
 
 [noros]: https://github.com/jpperezm/TurtleBot3-NoROS-Library/tree/b6c89774fa05ffcc89c67599f64123f8578ef926
 [setup]: https://github.com/jpperezm/TurtleBot3-NoROS-Library/blob/b6c89774fa05ffcc89c67599f64123f8578ef926/docs/setup.md#1-flash-the-opencr-10-board
+[lds-driver]: https://github.com/ROBOTIS-GIT/hls_lfcd_lds_driver/blob/f3fcaa6c934195a953fabad54c92fa2d1f2aa3e5/src/hlds_laser_publisher.cpp
