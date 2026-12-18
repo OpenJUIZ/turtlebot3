@@ -1,11 +1,20 @@
 import math
+import queue
 import sys
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from component.turtlebot3 import TurtleBot3Burger, read_encoders, set_velocity, stop
+from component.turtlebot3 import (
+    TurtleBot3Burger,
+    read_encoders,
+    read_imu,
+    read_lidar,
+    set_velocity,
+    stop,
+)
 
 
 class FakeRobot:
@@ -70,6 +79,97 @@ class TurtleBot3Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Restart"):
             read_encoders(robot)
         encoder.getValue.assert_called_once_with()
+
+    def test_imu_returns_native_counts_and_uses_radians(self):
+        self.hardware.devices.update({
+            "accelerometer": Mock(**{"getValues.return_value": [1, -2, 16384]}),
+            "gyro": Mock(**{"getValues.return_value": [0.25, -0.5, 1.0]}),
+            "inertial unit": Mock(**{"getRollPitchYaw.return_value": [90, 0, -180]}),
+        })
+        robot = self.open_robot()
+        self.assertEqual(read_imu(robot), {
+            "acceleration_raw": [1, -2, 16384],
+            "angular_velocity_rad_s": [0.25, -0.5, 1.0],
+            "rpy_rad": [math.pi / 2, 0.0, -math.pi],
+        })
+        self.assertEqual(read_encoders(robot), {"left_rad": 1.25, "right_rad": -2.5})
+
+    def test_invalid_imu_reply_blocks_further_sensor_reads_but_allows_stop(self):
+        self.hardware.devices.update({
+            "accelerometer": Mock(**{"getValues.return_value": [1, 2]}),
+            "gyro": Mock(**{"getValues.return_value": [0.0, 0.0, 0.0]}),
+            "inertial unit": Mock(**{"getRollPitchYaw.return_value": [0.0, 0.0, 0.0]}),
+        })
+        robot = self.open_robot()
+        with self.assertRaisesRegex(ValueError, "three finite values"):
+            read_imu(robot)
+        with self.assertRaisesRegex(RuntimeError, "Restart"):
+            read_encoders(robot)
+        self.assertTrue(stop(robot))
+
+    def test_lidar_is_optional_and_a_failed_open_can_be_retried(self):
+        robot = self.open_robot()
+        with patch.object(self.hardware, "getDevice", side_effect=OSError("port missing")):
+            with self.assertRaisesRegex(OSError, "port missing"):
+                read_lidar(robot)
+        self.assertTrue(set_velocity(robot, 0.05, 0.0))
+        self.assertTrue(stop(robot))
+        chunks = queue.Queue()
+
+        def read_empty(_size):
+            try:
+                return chunks.get(timeout=0.01)
+            except queue.Empty:
+                return b""
+
+        serial = Mock(read=Mock(side_effect=read_empty))
+        self.hardware.devices["LDS-01"] = SimpleNamespace(serial=serial)
+        self.assertIsNone(read_lidar(robot)["ranges_m"])
+        robot.close()
+        serial.close.assert_called_once_with()
+
+    def test_lidar_resynchronizes_and_only_returns_a_complete_scan(self):
+        chunks = queue.Queue()
+
+        def read_chunk(_size):
+            try:
+                return chunks.get(timeout=0.01)
+            except queue.Empty:
+                return b""
+
+        def packet(segment):
+            frame = bytearray([0xFA, 0xA0 + segment, 0, 0])
+            for sample in range(6):
+                index = segment * 6 + sample
+                distance = 0 if index == 179 else 1000 + index
+                frame.extend(b"\0\0" + distance.to_bytes(2, "little") + b"\0\0")
+            return bytes(frame + b"\x12\x34")
+
+        serial = Mock(read=Mock(side_effect=read_chunk))
+        self.hardware.devices["LDS-01"] = SimpleNamespace(serial=serial)
+        robot = self.open_robot()
+        chunks.put(b"noise" + packet(58) + packet(59))
+        self.assertIsNone(read_lidar(robot)["ranges_m"])
+        for segment in range(60):
+            data = packet(segment)
+            chunks.put(data[:7])
+            chunks.put(data[7:])
+
+        deadline = time.monotonic() + 2.0
+        while (scan := read_lidar(robot))["ranges_m"] is None and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(scan["angle_min_deg"], 0)
+        self.assertEqual(scan["angle_increment_deg"], 1)
+        ranges = scan["ranges_m"]
+        self.assertEqual(len(ranges), 360)
+        self.assertEqual(ranges[0], 1.359)
+        self.assertIsNone(ranges[180])
+        self.assertEqual(ranges[359], 1.0)
+        with patch("component.turtlebot3.LIDAR_SCAN_MAX_AGE", 0):
+            self.assertIsNone(read_lidar(robot)["ranges_m"])
+        robot.close()
+        self.assertEqual([call.args for call in serial.write.call_args_list], [(b"b",), (b"e",)])
+        serial.close.assert_called_once_with()
 
     def test_limits_forward_reverse_and_turn_commands(self):
         robot = self.open_robot()
