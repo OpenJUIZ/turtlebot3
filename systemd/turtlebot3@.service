@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenJUIZ TurtleBot3 Burger (%i)
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=%i
+SupplementaryGroups=dialout
+WorkingDirectory=/home/%i/turtlebot3
+Environment=PYTHONPATH=/home/%i/TurtleBot3-NoROS-Library/turtlebot_python_wrapper/src/lib
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=/usr/bin/test -c /dev/ttyACM0
+ExecStart=/home/%i/turtlebot3/.venv/bin/juiz -f turtlebot3.conf -d
+Restart=always
+RestartSec=5s
+KillSignal=SIGINT
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=multi-user.target

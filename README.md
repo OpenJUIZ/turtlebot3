@@ -8,7 +8,7 @@ TurtleBot3 Burger の Raspberry Pi 上で Python 3.10 以降を使用します�
 
 1. OpenCR 1.0 に下記リビジョンの `openCR_code/python_Serial.ino` を書き込みます。書き込み方法は [NoROS ライブラリのセットアップ手順][setup] を参照してください。
 2. OpenCR を Raspberry Pi に USB 接続し、`/dev/ttyACM0` への読み書き権限を確認します。必要に応じて `sudo usermod -aG dialout "$USER"` を実行し、ログインし直します。NoROS ライブラリは `/dev/ttyACM0` を 115200 baud で開きます。シリアルモニターなど、同じポートを使うプログラムは終了してください。
-3. このリポジトリのルートで仮想環境を作り、NoROS ライブラリを取得して起動します。
+3. このリポジトリのルートで仮想環境を作り、NoROS ライブラリを取得します。
 
    ```sh
    python3 -m venv .venv
@@ -17,12 +17,40 @@ TurtleBot3 Burger の Raspberry Pi 上で Python 3.10 以降を使用します�
 
    git clone https://github.com/jpperezm/TurtleBot3-NoROS-Library.git ../TurtleBot3-NoROS-Library
    git -C ../TurtleBot3-NoROS-Library checkout --detach b6c89774fa05ffcc89c67599f64123f8578ef926
-   export PYTHONPATH="$(realpath ../TurtleBot3-NoROS-Library/turtlebot_python_wrapper/src/lib)${PYTHONPATH:+:$PYTHONPATH}"
-
-   juiz -f turtlebot3.conf -d
    ```
 
+手動で起動する場合は、同じターミナルで次を実行します。
+
+```sh
+export PYTHONPATH="$(realpath ../TurtleBot3-NoROS-Library/turtlebot_python_wrapper/src/lib)${PYTHONPATH:+:$PYTHONPATH}"
+juiz -f turtlebot3.conf -d
+```
+
 起動時に左右の車輪に停止指令を送り、その時点のエンコーダー位置を基準にします。HTTP ブローカーは Raspberry Pi 上の `127.0.0.1:18000` で待ち受けます。
+
+## Raspberry Pi の電源投入時に自動起動する
+
+systemd を使う Raspberry Pi OS で、`/home/<ユーザー名>/turtlebot3` にこのリポジトリと `.venv` を置き、NoROS ライブラリは隣の `/home/<ユーザー名>/TurtleBot3-NoROS-Library` に配置します。別の場所に配置した場合は、インストール前に [サービス定義](systemd/turtlebot3@.service) の `WorkingDirectory`、`Environment=PYTHONPATH=…`、`ExecStart` のパスを合わせてください。
+
+手動で起動した `juiz` があれば Ctrl+C で終了します。Pi の一般ユーザーとしてリポジトリのルートで次を実行すると、そのユーザーでサービスが起動し、次回の電源投入時からログイン前に起動します。
+
+```sh
+service="turtlebot3@$(id -un).service"
+sudo install -m 0644 systemd/turtlebot3@.service /etc/systemd/system/turtlebot3@.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now "$service"
+```
+
+起動時に `/dev/ttyACM0` がまだ利用できない場合や、`juiz` が終了した場合は 5 秒後に再試行します。次回の電源投入後は、起動状態と今回のブートのログを確認できます。
+
+```sh
+service="turtlebot3@$(id -un).service"
+systemctl is-enabled "$service"
+systemctl status "$service"
+sudo journalctl -u "$service" -b
+```
+
+サービスを停止するには `sudo systemctl stop "$service"` を実行します。次回からの自動起動も解除するには `sudo systemctl disable --now "$service"` を実行します。
 
 ## 操作
 
@@ -44,7 +72,7 @@ juiz container-process call "$base/stop::stop:burger" '{}' -p
 
 `turtlebot3.conf` の `burger` コンテナで `max_linear_x`（初期値 0.10 m/s、設定上限 0.22 m/s）、`max_angular_z`（初期値 1.0 rad/s、設定上限 2.84 rad/s）、`command_timeout`（初期値 0.5 秒）を設定できます。並進・旋回指令をそれぞれ上限内に収めた後、車輪速度が ±6.67 rad/s に収まるよう、必要に応じて左右を同じ比率で縮小します。
 
-走行を続けるには、タイムアウトより短い間隔で `set_velocity` を送り直します。期限を過ぎると、コンポーネントが左右にゼロ速度を送ります。停止指令は進行中のシリアル操作が終わり次第送られます。動作を終えるときは `stop()` を呼び、サーバーを Ctrl+C で終了します。NoROS の OpenCR ファームウェアには指令タイムアウトがないため、USB 切断や強制終了時は実機の電源で停止してください。
+走行を続けるには、タイムアウトより短い間隔で `set_velocity` を送り直します。期限を過ぎると、コンポーネントが左右にゼロ速度を送ります。停止指令は進行中のシリアル操作が終わり次第送られます。動作を終えるときは `stop()` を呼びます。サーバーも終了する場合は、手動起動なら Ctrl+C、自動起動なら `systemctl stop` を使います。NoROS の OpenCR ファームウェアには指令タイムアウトがないため、USB 切断や強制終了時は実機の電源で停止してください。
 
 ## 実機なしのテスト
 
